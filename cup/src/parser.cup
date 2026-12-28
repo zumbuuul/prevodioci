@@ -1,0 +1,174 @@
+import java.io.IOException;
+import java.io.Reader;
+import java.nio.file.Files;
+import java.nio.file.Paths;
+import java_cup.runtime.Symbol;
+
+parser code {:
+    private int syntaxErrors;
+
+    public int getSyntaxErrors() {
+        return syntaxErrors;
+    }
+
+    @Override
+    public void syntax_error(Symbol token) {
+        syntaxErrors++;
+        String found = token.sym == sym.EOF ? "kraj ulaza" : "token '" + token.value + "'";
+        System.err.printf("Sintaksna greska (red %d, kolona %d) - neocekivan %s.%n",
+                          token.left, token.right, found);
+    }
+
+    @Override
+    public void unrecovered_syntax_error(Symbol token) {
+        // Mesto greske je vec prijavljeno u syntax_error.
+        done_parsing();
+    }
+
+    // CUP postavlja simbol error na stek. Preskacemo samo tokene koji
+    // ne mogu da nastave izabrano pravilo i nikada ne citamo iza EOF.
+    @Override
+    protected boolean error_recovery(boolean debug) throws Exception {
+        if (cur_token.sym == sym.EOF || !find_recovery_config(debug)) {
+            return false;
+        }
+        int state = ((Symbol) stack.peek()).parse_state;
+        if (state < 0) {
+            return false;
+        }
+        while (get_action(state, cur_token.sym) == 0) {
+            if (cur_token.sym == sym.EOF) {
+                return false;
+            }
+            cur_token = scan();
+        }
+        return true;
+    }
+
+    public static void main(String[] args) throws Exception {
+        if (args.length != 1) {
+            System.err.println("Upotreba: MPParser <ulazni fajl>");
+            System.exit(2);
+        }
+
+        int lexicalErrors, syntaxErrors;
+        try (Reader input = Files.newBufferedReader(Paths.get(args[0]))) {
+            MPLexer lexer = new MPLexer(input);
+            MPParser parser = new MPParser(lexer);
+            parser.parse();
+            lexicalErrors = lexer.getLexicalErrors();
+            syntaxErrors = parser.getSyntaxErrors();
+        } catch (IOException ex) {
+            System.err.println("Ne mogu da procitam ulazni fajl " + args[0]);
+            System.exit(2);
+            return;
+        }
+
+        if (lexicalErrors != 0 || syntaxErrors != 0) {
+            System.err.printf("Leksickih gresaka: %d, sintaksnih gresaka: %d.%n",
+                              lexicalErrors, syntaxErrors);
+            System.exit(1);
+        }
+        System.out.println("Program je sintaksno ispravan.");
+    }
+:};
+
+terminal MAIN, INTEGER, REAL, BOOLEAN, IF, ELIF, ELSE;
+terminal LEFTPAR, RIGHTPAR, LEFTCURL, RIGHTCURL, COLON, SEMICOLON, ASSIGN;
+terminal LT, LE, EQ, NE, GT, GE;
+terminal String ID, CONST;
+
+non terminal Program, Header, Block, Variables, Variable, Type;
+non terminal Statements, Separator, Statement, Assignment;
+non terminal IfStatement, ElsePart, ElifList, Elif, ElseStatement;
+non terminal Condition, Branch, RelExpression, RelOp, Term;
+
+start with Program;
+
+Program ::= Header Block
+          | Header Block error
+            {: System.err.println("  Posle glavnog bloka se ocekuje kraj ulaza."); :}
+          ;
+
+Header ::= MAIN LEFTPAR RIGHTPAR
+         | MAIN error
+           {: System.err.println("  Posle main se ocekuje ()."); :}
+         ;
+
+Block ::= LEFTCURL Variables Statements RIGHTCURL
+        | LEFTCURL error RIGHTCURL
+          {: System.err.println("  Blok zahteva deklaracije, a zatim naredbe."); :}
+        ;
+
+Variables ::= Variables Variable
+            | Variable
+            | error SEMICOLON
+              {: System.err.println("  Prva deklaracija mora da ima tip i ime promenljive."); :}
+            ;
+
+Variable ::= Type ID SEMICOLON
+           | Type error SEMICOLON
+             {: System.err.println("  Ocekuje se ime promenljive posle tipa."); :}
+           | Type ID error
+             {: System.err.println("  Na kraju deklaracije se ocekuje ';'."); :}
+           ;
+
+Type ::= INTEGER | REAL | BOOLEAN;
+
+// Tacka-zarez razdvaja naredbe i ne stoji iza poslednje u bloku.
+Statements ::= Statements Separator Statement | Statement;
+
+Separator ::= SEMICOLON
+            | error
+              {: System.err.println("  Izmedju naredbi se ocekuje ';'."); :}
+            ;
+
+Statement ::= Assignment
+            | IfStatement
+            | error
+              {: System.err.println("  Ocekuje se dodela ili if naredba."); :}
+            ;
+
+Assignment ::= ID ASSIGN Term
+             | ID ASSIGN error
+               {: System.err.println("  Posle ':=' se ocekuje identifikator ili konstanta."); :}
+             | ID error Term
+               {: System.err.println("  U dodeli se ocekuje ':='."); :}
+             | ID error
+               {: System.err.println("  Nedovrsena dodela vrednosti."); :}
+             ;
+
+IfStatement ::= IF Condition Branch ElsePart;
+
+ElsePart ::= ElifList ElseStatement
+           | ElifList
+           | ElseStatement
+           | /* prazno */
+           ;
+
+ElifList ::= ElifList Elif | Elif;
+Elif ::= ELIF Condition Branch;
+ElseStatement ::= ELSE Branch;
+
+// Isti oblik uslova i bloka vazi za sve odgovarajuce grane.
+Condition ::= LEFTPAR RelExpression RIGHTPAR
+            | error RIGHTPAR
+              {: System.err.println("  Pre uslova se ocekuje '('."); :}
+            | LEFTPAR error RIGHTPAR
+              {: System.err.println("  Neispravan uslov u zagradama."); :}
+            | LEFTPAR RelExpression error
+              {: System.err.println("  Na kraju uslova se ocekuje ')'."); :}
+            ;
+
+Branch ::= COLON Block
+         | error Block
+           {: System.err.println("  Pre bloka se ocekuje ':'."); :}
+         ;
+
+RelExpression ::= Term RelOp Term
+                | Term
+                | Term RelOp error
+                  {: System.err.println("  Nedostaje desni operand poredjenja."); :}
+                ;
+Term ::= ID | CONST;
+RelOp ::= LT | LE | EQ | NE | GT | GE;
