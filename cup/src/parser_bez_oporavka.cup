@@ -21,15 +21,11 @@ parser code {:
 
     @Override
     public void unrecovered_syntax_error(Symbol token) {
-        // Mesto greske je vec prijavljeno u syntax_error.
         done_parsing();
     }
 
     public static void main(String[] args) throws Exception {
-        if (args.length != 1) {
-            System.err.println("Upotreba: MPParser <ulazni fajl>");
-            System.exit(2);
-        }
+
 
         int lexicalErrors, syntaxErrors;
         try (Reader input = Files.newBufferedReader(Paths.get(args[0]))) {
