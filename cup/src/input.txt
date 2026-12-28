@@ -1,20 +1,30 @@
 main()
 {
-/** kom */
-
+    /** Deklaracije promenljivih */
     int ceo;
     real realni;
+    boolean flag;
 
-    bool flag;
+    ceo := 10;
+    realni := 3.14E+1;
+    flag := false;
 
-    ceo := 10
-
-    if (ceo == 10)
+    if (ceo == 10) :
     {
-    flag := true
+        boolean rezultat;
+        rezultat := true;
+        flag := rezultat
     }
-    else
+    elif (ceo < #A) :
     {
-    ceo := 16#F9
+        int broj;
+        broj := 3#102;
+        ceo := broj
+    }
+    else :
+    {
+        int vrednost;
+        vrednost := 16#F9;
+        ceo := vrednost
     }
 }

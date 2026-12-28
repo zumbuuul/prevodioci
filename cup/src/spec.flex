@@ -1,6 +1,6 @@
 %%
 
-%class MPLexer2
+%class MPLexer
 %function next_token
 %line
 %column
@@ -8,6 +8,11 @@
 %type Yytoken
 
 %eofval{
+if (yystate() == COMMENT) {
+    System.out.println("ERROR at line " + (yyline + 1)
+        + ", column " + (yycolumn + 1) + ": unterminated comment");
+    yybegin(YYINITIAL);
+}
 return new Yytoken(sym.EOF, null, yyline, yycolumn);
 %eofval}
 
@@ -16,21 +21,15 @@ return new Yytoken(sym.EOF, null, yyline, yycolumn);
 letter = [a-zA-Z]
 digit = [0-9]
 identifier = {letter}({letter}|{digit})*
-realConstant = {digit}+"."{digit}(E[+-]?{digit}+)?
-base2 = 2"#"[01]+
-base8 = 8"#"[0-7]+
-base16 = 16"#"[0-9A-Fa-f]+
-
+realConstant = {digit}+"."{digit}*(E[+-]?{digit}+)?
 decimalInteger = {digit}+
 
 %%
 
 "/**"                    { yybegin(COMMENT); }
+<COMMENT>"*/"            { yybegin(YYINITIAL); }
 <COMMENT>[^*]+           { ; }
-<COMMENT>"*"+"/"        { yybegin(YYINITIAL); }
-
-
-
+<COMMENT>"*"             { ; }
 
 [\t\n\r ]+              { ; }
 
@@ -57,10 +56,28 @@ decimalInteger = {digit}+
 ":"                     { return new Yytoken(sym.COLON, yytext(), yyline, yycolumn); }
 ";"                     { return new Yytoken(sym.SEMICOLON, yytext(), yyline, yycolumn); }
 
-{realConstant}           { return new Yytoken(sym.CONST, yytext(), yyline, yycolumn); }
-{base2}|{base8}|{base16}    { return new Yytoken(sym.CONST, yytext(), yyline, yycolumn); }
-{decimalInteger}         { return new Yytoken(sym.CONST, yytext(), yyline, yycolumn); }
+// Bez oznake osnove iza znaka # slede heksadecimalne cifre.
+{realConstant}           |
+{decimalInteger}         |
+"2#"[01]+                |
+"3#"[0-2]+               |
+"4#"[0-3]+               |
+"5#"[0-4]+               |
+"6#"[0-5]+               |
+"7#"[0-6]+               |
+"8#"[0-7]+               |
+"9#"[0-8]+               |
+"10#"[0-9]+              |
+"11#"[0-9Aa]+            |
+"12#"[0-9A-Ba-b]+        |
+"13#"[0-9A-Ca-c]+        |
+"14#"[0-9A-Da-d]+        |
+"15#"[0-9A-Ea-e]+        |
+("16")?"#"[0-9A-Fa-f]+   { return new Yytoken(sym.CONST, yytext(), yyline, yycolumn); }
+
 {identifier}             { return new Yytoken(sym.ID, yytext(), yyline, yycolumn); }
 
+// Neispravan broj poput 2#102 prijavljujemo kao jednu gresku.
+{digit}*"#"({letter}|{digit})* |
 .                        { System.out.println("ERROR at line " + (yyline + 1)
                               + ", column " + (yycolumn + 1) + ": " + yytext()); }
