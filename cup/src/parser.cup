@@ -2,13 +2,159 @@ import java.io.IOException;
 import java.io.Reader;
 import java.nio.file.Files;
 import java.nio.file.Paths;
+import java.util.ArrayDeque;
+import java.util.Deque;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Map;
+import java.util.Set;
 import java_cup.runtime.Symbol;
+
+action code {:
+    private enum ValueType {
+        INT, REAL, BOOLEAN, INVALID;
+
+        boolean isNumeric() {
+            return this == INT || this == REAL;
+        }
+
+        static ValueType ofConstant(String text) {
+            if (text.equals("true") || text.equals("false")) {
+                return BOOLEAN;
+            }
+
+            return text.contains(".") ? REAL : INT;
+        }
+    }
+
+    // Svaka deklaracija ima svoj objekat, cak i kada imena u dva bloka glase isto.
+    private static final class Variable {
+        final ValueType type;
+        final int line;
+
+        Variable(ValueType type, int line) {
+            this.type = type;
+            this.line = line;
+        }
+    }
+
+    private final Deque<Map<String, Variable>> scopes = new ArrayDeque<>();
+    private Set<Variable> initialized = new HashSet<>();
+
+    private void enterBlock() {
+        scopes.push(new HashMap<>());
+    }
+
+    private void leaveBlock() {
+        initialized.removeAll(scopes.pop().values());
+    }
+
+    private void declare(String name, ValueType type, int line, int column) {
+        Map<String, Variable> local = scopes.peek();
+        Variable previous = local.get(name);
+        if (previous != null) {
+            parser.semanticError(line, column, "Promenljiva '" + name
+                + "' je vec deklarisana u ovom bloku u redu " + previous.line + ".");
+            return;
+        }
+        local.put(name, new Variable(type, line));
+    }
+
+    private Variable lookup(String name, int line, int column) {
+        for (Map<String, Variable> scope : scopes) {
+            Variable variable = scope.get(name);
+            if (variable != null) {
+                return variable;
+            }
+        }
+        parser.semanticError(line, column, "Promenljiva '" + name + "' nije deklarisana.");
+        return null;
+    }
+
+    private ValueType read(String name, int line, int column) {
+        Variable variable = lookup(name, line, column);
+        if (variable == null) {
+            return ValueType.INVALID;
+        }
+        if (!initialized.contains(variable)) {
+            parser.semanticError(line, column, "Promenljiva '" + name + "' nije inicijalizovana.");
+            return ValueType.INVALID;
+        }
+        return variable.type;
+    }
+
+    private void assign(String name, ValueType source, int line, int column) {
+        Variable target = lookup(name, line, column);
+        // Za neispravan desni operand greska je vec prijavljena u read.
+        if (target == null || source == ValueType.INVALID) {
+            return;
+        }
+        boolean widening = target.type == ValueType.REAL && source == ValueType.INT;
+        if (target.type != source && !widening) {
+            parser.semanticError(line, column, "Promenljivoj '" + name + "' tipa " + target.type
+                + " ne moze se dodeliti vrednost tipa " + source + ".");
+            return;
+        }
+        initialized.add(target);
+    }
+
+    private ValueType compare(ValueType a, String op, ValueType b, int line, int column) {
+        if (a == ValueType.INVALID || b == ValueType.INVALID) {
+            return ValueType.INVALID;
+        }
+        if (!a.isNumeric() || !b.isNumeric()) {
+            parser.semanticError(line, column, "Operator '" + op
+                + "' zahteva dva numericka operanda, a dobio je " + a + " i " + b + ".");
+            return ValueType.INVALID;
+        }
+        return ValueType.BOOLEAN;
+    }
+
+    // Za svaki ugnjezdeni if cuvamo stanje pre grananja i presek zavrsenih grana.
+    private static final class IfState {
+        final Set<Variable> before;
+        Set<Variable> common;
+
+        IfState(Set<Variable> initialized) {
+            before = new HashSet<>(initialized);
+        }
+    }
+
+    private final Deque<IfState> ifStack = new ArrayDeque<>();
+
+    private void finishBranch() {
+        IfState state = ifStack.peek();
+        if (state.common == null) {
+            state.common = initialized;
+        } else {
+            state.common.retainAll(initialized);
+        }
+        // Uslov sledeceg elif ne vidi dodele iz prethodne grane.
+        initialized = new HashSet<>(state.before);
+    }
+
+    private void finishIf(boolean hasElse) {
+        IfState state = ifStack.pop();
+        // Bez else postoji putanja na kojoj nije izvrsena nijedna grana.
+        initialized = hasElse ? state.common : state.before;
+    }
+:};
 
 parser code {:
     private int syntaxErrors;
+    private int semanticErrors;
 
     public int getSyntaxErrors() {
         return syntaxErrors;
+    }
+
+    public int getSemanticErrors() {
+        return semanticErrors;
+    }
+
+    void semanticError(int line, int column, String message) {
+        semanticErrors++;
+        System.err.printf("Semanticka greska (red %d, kolona %d) - %s%n", line, column, message);
     }
 
     @Override
@@ -25,150 +171,115 @@ parser code {:
         done_parsing();
     }
 
-    // CUP postavlja simbol error na stek. Preskacemo samo tokene koji
-    // ne mogu da nastave izabrano pravilo i nikada ne citamo iza EOF.
-    @Override
-    protected boolean error_recovery(boolean debug) throws Exception {
-        if (cur_token.sym == sym.EOF || !find_recovery_config(debug)) {
-            return false;
-        }
-        int state = ((Symbol) stack.peek()).parse_state;
-        if (state < 0) {
-            return false;
-        }
-        while (get_action(state, cur_token.sym) == 0) {
-            if (cur_token.sym == sym.EOF) {
-                return false;
-            }
-            cur_token = scan();
-        }
-        return true;
-    }
-
     public static void main(String[] args) throws Exception {
         if (args.length != 1) {
             System.err.println("Upotreba: MPParser <ulazni fajl>");
             System.exit(2);
         }
 
-        int lexicalErrors, syntaxErrors;
+        int lexicalErrors, syntaxErrors, semanticErrors;
         try (Reader input = Files.newBufferedReader(Paths.get(args[0]))) {
             MPLexer lexer = new MPLexer(input);
             MPParser parser = new MPParser(lexer);
             parser.parse();
             lexicalErrors = lexer.getLexicalErrors();
             syntaxErrors = parser.getSyntaxErrors();
+            semanticErrors = parser.getSemanticErrors();
         } catch (IOException ex) {
             System.err.println("Ne mogu da procitam ulazni fajl " + args[0]);
             System.exit(2);
             return;
         }
 
-        if (lexicalErrors != 0 || syntaxErrors != 0) {
-            System.err.printf("Leksickih gresaka: %d, sintaksnih gresaka: %d.%n",
-                              lexicalErrors, syntaxErrors);
+        if (lexicalErrors != 0 || syntaxErrors != 0 || semanticErrors != 0) {
+            System.err.printf("Leksickih gresaka: %d, sintaksnih gresaka: %d, semantickih gresaka: %d.%n",
+                              lexicalErrors, syntaxErrors, semanticErrors);
             System.exit(1);
         }
-        System.out.println("Program je sintaksno ispravan.");
+        System.out.println("Program je sintaksno i semanticki ispravan.");
     }
+:};
+
+init with {:
+    syntaxErrors = 0;
+    semanticErrors = 0;
 :};
 
 terminal MAIN, INTEGER, REAL, BOOLEAN, IF, ELIF, ELSE;
 terminal LEFTPAR, RIGHTPAR, LEFTCURL, RIGHTCURL, COLON, SEMICOLON, ASSIGN;
-terminal LT, LE, EQ, NE, GT, GE;
+terminal String LT, LE, EQ, NE, GT, GE;
 terminal String ID, CONST;
 
-non terminal Program, Header, Block, Variables, Variable, Type;
-non terminal Statements, Separator, Statement, Assignment;
-non terminal IfStatement, ElsePart, ElifList, Elif, ElseStatement;
-non terminal Condition, Branch, RelExpression, RelOp, Term;
+non terminal Program, Header, Block, Variables, Variable;
+non terminal Statements, Statement, Assignment;
+non terminal IfStatement, ElifList, Elif, ElseStatement, Condition, Branch;
+non terminal Boolean ElsePart;
+non terminal ValueType Type, RelExpression, Term;
+non terminal String RelOp;
 
 start with Program;
 
-Program ::= Header Block
-          | Header Block error
-            {: System.err.println("  Posle glavnog bloka se ocekuje kraj ulaza."); :}
-          ;
+Program ::= Header Block;
+Header ::= MAIN LEFTPAR RIGHTPAR;
 
-Header ::= MAIN LEFTPAR RIGHTPAR
-         | MAIN error
-           {: System.err.println("  Posle main se ocekuje ()."); :}
-         ;
-
-Block ::= LEFTCURL Variables Statements RIGHTCURL
-        | LEFTCURL error RIGHTCURL
-          {: System.err.println("  Blok zahteva deklaracije, a zatim naredbe."); :}
+Block ::= LEFTCURL {: enterBlock(); :}
+          Variables Statements RIGHTCURL {: leaveBlock(); :}
         ;
 
-Variables ::= Variables Variable
-            | Variable
-            | error SEMICOLON
-              {: System.err.println("  Prva deklaracija mora da ima tip i ime promenljive."); :}
-            ;
-
-Variable ::= Type ID SEMICOLON
-           | Type error SEMICOLON
-             {: System.err.println("  Ocekuje se ime promenljive posle tipa."); :}
-           | Type ID error
-             {: System.err.println("  Na kraju deklaracije se ocekuje ';'."); :}
+Variables ::= Variables Variable | Variable;
+Variable ::= Type:t ID:name SEMICOLON
+             {: declare(name, t, nameleft, nameright); :}
            ;
 
-Type ::= INTEGER | REAL | BOOLEAN;
+Type ::= INTEGER {: RESULT = ValueType.INT; :}
+       | REAL    {: RESULT = ValueType.REAL; :}
+       | BOOLEAN {: RESULT = ValueType.BOOLEAN; :}
+       ;
 
-// Tacka-zarez razdvaja naredbe i ne stoji iza poslednje u bloku.
-Statements ::= Statements Separator Statement | Statement;
-
-Separator ::= SEMICOLON
-            | error
-              {: System.err.println("  Izmedju naredbi se ocekuje ';'."); :}
-            ;
-
-Statement ::= Assignment
-            | IfStatement
-            | error
-              {: System.err.println("  Ocekuje se dodela ili if naredba."); :}
-            ;
-
-Assignment ::= ID ASSIGN Term
-             | ID ASSIGN error
-               {: System.err.println("  Posle ':=' se ocekuje identifikator ili konstanta."); :}
-             | ID error Term
-               {: System.err.println("  U dodeli se ocekuje ':='."); :}
-             | ID error
-               {: System.err.println("  Nedovrsena dodela vrednosti."); :}
+Statements ::= Statements SEMICOLON Statement | Statement;
+Statement ::= Assignment | IfStatement;
+Assignment ::= ID:name ASSIGN Term:value
+               {: assign(name, value, nameleft, nameright); :}
              ;
 
-IfStatement ::= IF Condition Branch ElsePart;
+IfStatement ::= IF Condition {: ifStack.push(new IfState(initialized)); :}
+                Branch ElsePart:hasElse {: finishIf(hasElse); :}
+              ;
 
-ElsePart ::= ElifList ElseStatement
-           | ElifList
-           | ElseStatement
-           | /* prazno */
+ElsePart ::= ElifList ElseStatement {: RESULT = true; :}
+           | ElifList               {: RESULT = false; :}
+           | ElseStatement          {: RESULT = true; :}
+           | /* prazno */           {: RESULT = false; :}
            ;
 
 ElifList ::= ElifList Elif | Elif;
 Elif ::= ELIF Condition Branch;
 ElseStatement ::= ELSE Branch;
+Branch ::= COLON Block {: finishBranch(); :};
 
-// Isti oblik uslova i bloka vazi za sve odgovarajuce grane.
-Condition ::= LEFTPAR RelExpression RIGHTPAR
-            | error RIGHTPAR
-              {: System.err.println("  Pre uslova se ocekuje '('."); :}
-            | LEFTPAR error RIGHTPAR
-              {: System.err.println("  Neispravan uslov u zagradama."); :}
-            | LEFTPAR RelExpression error
-              {: System.err.println("  Na kraju uslova se ocekuje ')'."); :}
+// I if i elif koriste isti uslov. Samostalan Term mora biti boolean.
+Condition ::= LEFTPAR RelExpression:expr RIGHTPAR
+              {:
+                  if (expr != ValueType.BOOLEAN && expr != ValueType.INVALID) {
+                      parser.semanticError(exprleft, exprright,
+                          "Uslov mora biti tipa BOOLEAN, a dobijen je tip " + expr + ".");
+                  }
+              :}
             ;
 
-Branch ::= COLON Block
-         | error Block
-           {: System.err.println("  Pre bloka se ocekuje ':'."); :}
-         ;
-
-RelExpression ::= Term RelOp Term
-                | Term
-                | Term RelOp error
-                  {: System.err.println("  Nedostaje desni operand poredjenja."); :}
+RelExpression ::= Term:a RelOp:op Term:b
+                  {: RESULT = compare(a, op, b, opleft, opright); :}
+                | Term:t {: RESULT = t; :}
                 ;
-Term ::= ID | CONST;
-RelOp ::= LT | LE | EQ | NE | GT | GE;
+
+Term ::= ID:name     {: RESULT = read(name, nameleft, nameright); :}
+       | CONST:value {: RESULT = ValueType.ofConstant(value); :}
+       ;
+
+RelOp ::= LT:op {: RESULT = op; :}
+        | LE:op {: RESULT = op; :}
+        | EQ:op {: RESULT = op; :}
+        | NE:op {: RESULT = op; :}
+        | GT:op {: RESULT = op; :}
+        | GE:op {: RESULT = op; :}
+        ;

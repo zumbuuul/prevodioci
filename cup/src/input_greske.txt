@@ -1,13 +1,38 @@
 main()
 {
-    int ;
-    int x;
-    x := ;
-    x := 10;
-    if (x == ) :
+    int ceo;
+    real ceo;
+    int broj;
+    real rezultat;
+    boolean flag;
+
+    nepoznata := 10;
+    ceo := 3.14;
+    flag := true;
+
+    if (flag) :
     {
-        boolean flag;
-        flag := true
+        int lokalna;
+        lokalna := 1;
+        broj := lokalna
     };
-    x := 3
+
+    rezultat := broj;
+    ceo := lokalna;
+
+    if (1) :
+    {
+        int a;
+        a := 1
+    }
+    elif (2.5) :
+    {
+        int b;
+        b := 2
+    }
+    elif (flag == true) :
+    {
+        int c;
+        c := 3
+    }
 }
